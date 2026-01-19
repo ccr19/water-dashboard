@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8" />
+<title>ระบบติดตามคุณภาพน้ำเชิงวิจัย</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+body{font-family:Tahoma,Arial,sans-serif;margin:0;background:#f4f6f9}
+header{background:#0d47a1;color:white;padding:16px;text-align:center}
+header h2{margin:0}
+header p{margin:4px 0 0;font-size:14px}
+.container{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:14px}
+.card{background:white;border-radius:10px;padding:12px;box-shadow:0 2px 6px rgba(0,0,0,.12)}
+.card h3{margin-top:0;color:#0d47a1;font-size:16px}
+#map{height:360px;border-radius:8px}
+.controls{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+select{padding:6px;font-size:14px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{border:1px solid #ccc;padding:5px;text-align:center}
+th{background:#e3f2fd}
+.footer{text-align:center;font-size:12px;color:#555;padding:10px}
+@media(max-width:900px){.container{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <h2>ระบบติดตามคุณภาพน้ำเชิงวิจัย</h2>
+  <p>Research-based Water Quality Monitoring Dashboard</p>
+</header>
+
+<div class="container">
+  <div class="card">
+    <h3>แผนที่สถานีตรวจวัด</h3>
+    <div id="map"></div>
+  </div>
+
+  <div class="card">
+    <h3>กราฟข้อมูล</h3>
+    <div class="controls">
+      <label>สถานี:
+        <select id="stationSelect"></select>
+      </label>
+      <label>พารามิเตอร์:
+        <select id="paramSelect"></select>
+      </label>
+    </div>
+    <canvas id="chart"></canvas>
+  </div>
+
+  <div class="card" style="grid-column:1 / -1">
+    <h3>ตารางข้อมูลดิบ (Raw Data)</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Date</th><th>Station</th><th>Parameter</th><th>Value</th><th>Lat</th><th>Lng</th>
+        </tr>
+      </thead>
+      <tbody id="dataTable"></tbody>
+    </table>
+  </div>
+</div>
+
+<div class="footer">พัฒนาเพื่อการวิจัยและติดตามคุณภาพน้ำ | Free & Open Source System</div>
+
+<script>
+// ===== ใส่ Google Sheet ID =====
+const SHEET_ID = "1iqJJrCF8gItoJzzdl9vzQmgG2w7v4afryHusjwHPqjI";
+const SHEET_NAME = "Sheet1"; // ชื่อชีตที่มีคอลัมน์ param_01 ... param_22
+
+const url = `https://opensheet.elk.sh/${SHEET_ID}/${SHEET_NAME}`;
+
+let rawLongData = []; // แปลงจาก wide -> long
+let chartInstance;
+
+// Map
+let map = L.map('map').setView([13.5,100.5], 6);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:18}).addTo(map);
+
+fetch(url)
+.then(res=>res.json())
+.then(data=>{
+  convertWideToLong(data);
+  initStations();
+  initParams();
+  loadTable();
+  loadMap();
+  updateChart();
+});
+
+// แปลงรูปแบบ: 1 แถว = 22 ค่า -> หลายแถวแบบงานวิจัย
+function convertWideToLong(rows){
+  rows.forEach(r=>{
+    for(let i=1;i<=22;i++){
+      const key = `param_${String(i).padStart(2,'0')}`;
+      if(r[key]!==undefined && r[key]!==""){
+        rawLongData.push({
+          date: r['วัน-เดือน-ปี'],
+          station_id: r['สถานี'],
+          station_name: r['ชื่อสถานี'],
+          lat: r['ละติจูด'],
+          lng: r['ลองติจูด'],
+          parameter: key,
+          value: r[key]
+        });
+      }
+    }
+  });
+}
+
+function initStations(){
+  const stations = [...new Set(rawLongData.map(d=>d.station_id))];
+  const sel = document.getElementById('stationSelect');
+  stations.forEach(s=>{
+    const op=document.createElement('option');
+    op.value=s;op.text=s;sel.appendChild(op);
+  });
+  sel.onchange=updateChart;
+}
+
+function initParams(){
+  const params = [...new Set(rawLongData.map(d=>d.parameter))];
+  const sel = document.getElementById('paramSelect');
+  params.forEach(p=>{
+    const op=document.createElement('option');
+    op.value=p;op.text=p;sel.appendChild(op);
+  });
+  sel.onchange=updateChart;
+}
+
+function loadTable(){
+  const tb=document.getElementById('dataTable');
+  rawLongData.slice(0,500).forEach(d=>{
+    const tr=document.createElement('tr');
+    tr.innerHTML=`<td>${d.date}</td><td>${d.station_id}</td><td>${d.parameter}</td><td>${d.value}</td><td>${d.lat}</td><td>${d.lng}</td>`;
+    tb.appendChild(tr);
+  });
+}
+
+function loadMap(){
+  const stations={};
+  rawLongData.forEach(d=>{
+    if(!stations[d.station_id]){
+      stations[d.station_id]={lat:d.lat,lng:d.lng,name:d.station_name};
+    }
+  });
+  Object.keys(stations).forEach(s=>{
+    const st=stations[s];
+    if(st.lat && st.lng){
+      L.marker([parseFloat(st.lat),parseFloat(st.lng)])
+      .addTo(map)
+      .bindPopup(`Station: ${s}<br>${st.name}`);
+    }
+  });
+}
+
+function updateChart(){
+  const station=document.getElementById('stationSelect').value;
+  const param=document.getElementById('paramSelect').value;
+
+  const filtered=rawLongData.filter(d=>d.station_id===station && d.parameter===param);
+
+  const labels=filtered.map(d=>d.date);
+  const values=filtered.map(d=>parseFloat(d.value));
+
+  if(chartInstance) chartInstance.destroy();
+
+  const ctx=document.getElementById('chart');
+  chartInstance=new Chart(ctx,{
+    type:'line',
+    data:{labels:labels,datasets:[{label:param,data:values,tension:0.3}]},
+    options:{responsive:true}
+  });
+}
+</script>
+</body>
+</html>
